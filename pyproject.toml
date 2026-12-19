@@ -1,0 +1,12 @@
+[project]
+name = "dtf-mcp"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mcp>=1.26,<2",
+    "pillow>=12,<13",
+    "pypdf>=6,<8",
+    "pypdfium2>=5,<6",
+    "urllib3>=2.6,<3",
+    "uvicorn>=0.40,<1",
+]

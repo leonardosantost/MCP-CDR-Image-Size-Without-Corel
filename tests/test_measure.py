@@ -1,4 +1,3 @@
-import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,37 +88,46 @@ class MeasurementTests(unittest.TestCase):
         self.assertIn("aviso_previa", result)
         self.assertNotIn("pagina_previa", result)
 
-    def write_cdr_with_metadata(self, page_count=1):
-        preview = io.BytesIO()
-        Image.new("RGB", (256, 253), "white").save(preview, format="PNG")
-        metadata = f"""<metadata xmlns:cdr="http://namespace.corel.com/cdr/metadata/1.0/fileinfo/">
-            <cdr:NumPages>{page_count}</cdr:NumPages>
-            <cdr:PageWidth>3000000</cdr:PageWidth>
-            <cdr:PageHeight>2970000</cdr:PageHeight>
-            <cdr:PageDimensions>300 x 297 mm</cdr:PageDimensions>
-        </metadata>"""
+    def write_cdr_stub(self):
         with ZipFile(self.attachment, "w") as zipped:
             zipped.writestr("content/root.dat", b"stub for CDR format detection")
-            zipped.writestr("META-INF/metadata.xml", metadata)
-            zipped.writestr("previews/page1.png", preview.getvalue())
 
-    def test_single_page_cdr_uses_native_size_and_preview_without_libreoffice(self):
-        self.write_cdr_with_metadata()
-        with patch("dtf_mcp.measure.convert_cdr") as converter:
+    def fake_conversion(self, width_pt, height_pt, fitted):
+        def convert(path):
+            pdf = path.with_suffix(".pdf")
+            writer = PdfWriter()
+            writer.add_blank_page(width_pt, height_pt)
+            writer.write(pdf)
+            return pdf, fitted
+        return convert
+
+    def test_cdr_measures_whole_drawing_beyond_page(self):
+        # Página A4-like de 300 x 297 mm com arte que desce até 2,84 m.
+        self.write_cdr_stub()
+        fitted = [{"pagina_documento": {"largura": 30000, "altura": 29700},
+                   "desenho": {"largura": 30000, "altura": 284000}}]
+        with patch("dtf_mcp.measure.convert_cdr", side_effect=self.fake_conversion(0.3 / 0.0254 * 72, 2.84 / 0.0254 * 72, fitted)):
             result = measure(self.attachment, self.result, 1, True)
-        converter.assert_not_called()
-        self.assertEqual(result["referencia"], "pagina_nativa_cdr")
-        self.assertEqual(result["paginas"], [{"pagina": 1, "largura_m": 0.3, "altura_m": 0.297}])
+        self.assertEqual(result["referencia"], "desenho_completo_cdr")
+        page = result["paginas"][0]
+        self.assertAlmostEqual(page["largura_m"], 0.3)
+        self.assertAlmostEqual(page["altura_m"], 2.84)
+        self.assertAlmostEqual(page["pagina_documento_altura_m"], 0.297)
+        self.assertEqual(dimension_label(page, "altura"), "2,84 m")
         self.assertEqual(result["pagina_previa"], 1)
-        with Image.open(self.root / "preview.jpg") as preview:
-            preview.verify()
 
-    def test_multi_page_cdr_cannot_use_single_size_from_metadata(self):
-        self.write_cdr_with_metadata(page_count=2)
-        with patch("dtf_mcp.measure.convert_cdr", side_effect=MeasurementError("conversão esperada")) as converter:
-            with self.assertRaisesRegex(MeasurementError, "conversão esperada"):
+    def test_cdr_empty_page_keeps_document_page_with_warning(self):
+        self.write_cdr_stub()
+        fitted = [{"pagina_documento": {"largura": 21000, "altura": 29700}, "desenho": None}]
+        with patch("dtf_mcp.measure.convert_cdr", side_effect=self.fake_conversion(595.28, 841.89, fitted)):
+            result = measure(self.attachment, self.result, 1, False)
+        self.assertIn("aviso", result["paginas"][0])
+
+    def test_cdr_conversion_failure_is_reported(self):
+        self.write_cdr_stub()
+        with patch("dtf_mcp.measure.convert_cdr", side_effect=MeasurementError("conversão falhou")):
+            with self.assertRaisesRegex(MeasurementError, "conversão falhou"):
                 measure(self.attachment, self.result, 1, False)
-        converter.assert_called_once_with(self.attachment)
 
     def test_unrecognized_format_is_rejected(self):
         self.attachment.write_text("<!doctype html><html>Login</html>")

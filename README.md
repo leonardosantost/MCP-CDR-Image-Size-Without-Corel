@@ -33,11 +33,11 @@ O MCP entrega as medidas e a prévia. O agente usa as regras comerciais da empre
 
 | Formato | Dimensão devolvida |
 | --- | --- |
-| **CDR** | Tamanho da página gravado no próprio arquivo quando o CDR de uma página informa as medidas físicas no formato reconhecido. Nesses arquivos, o MCP aproveita a prévia incorporada quando ela corresponde à página. Nos demais casos, usa o LibreOffice Draw. |
+| **CDR** | Tamanho do desenho inteiro de cada página, incluindo objetos posicionados fora da página do Corel. O LibreOffice Draw abre o arquivo, ajusta a página à caixa de todos os objetos e gera a prévia. A página original do documento também é devolvida como referência (`pagina_documento_largura_m` e `pagina_documento_altura_m`). |
 | **PNG** | Tamanho do canvas inteiro, incluindo as margens transparentes. A escala vem do bloco `pHYs`. Se o arquivo vier sem escala física, o agente recebe as medidas em pixels e pode pedir ao cliente o tamanho final. |
 | **PDF** | Tamanho de cada página visível, respeitando a área de recorte, a rotação e a unidade da página. |
 
-As réguas marcam o canvas ou a página. Se o cliente enviar várias artes soltas, o comprimento de rolo também depende da quantidade, do espaçamento e de como as artes serão distribuídas. Se um CDR não abrir corretamente, peça um PDF exportado em escala 1:1.
+As réguas marcam o canvas, a página ou, no CDR, o desenho inteiro. Se o cliente enviar várias artes soltas, o comprimento de rolo também depende da quantidade, do espaçamento e de como as artes serão distribuídas. Se um CDR não abrir corretamente, peça um PDF exportado em escala 1:1.
 
 <details>
 <summary>Ver exemplo de uma página de PDF</summary>

@@ -36,7 +36,7 @@ async def medir_arquivo(
     incluir_previa: Annotated[bool, Field(description="Retorna uma imagem JPEG com as medidas marcadas.")] = True,
     pagina_previa: Annotated[int, Field(ge=1, description="Número da página que aparece na prévia, começando em 1.")] = 1,
 ) -> CallToolResult:
-    """Mede o canvas PNG ou as páginas PDF/CDR em metros. Retorna largura e altura por página e uma prévia opcional. PNG sem escala física devolve apenas dimensões em pixels."""
+    """Mede o canvas PNG, as páginas PDF ou o desenho inteiro de cada página CDR (inclusive objetos fora da página) em metros. Retorna largura e altura por página e uma prévia opcional. PNG sem escala física devolve apenas dimensões em pixels."""
     return await to_thread.run_sync(process_file, url, incluir_previa, pagina_previa)
 
 

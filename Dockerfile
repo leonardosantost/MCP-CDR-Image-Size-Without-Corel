@@ -9,6 +9,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ca-certificates fonts-crosextra-carlito fonts-dejavu-core \
        fonts-liberation libseccomp2 libreoffice-draw-nogui \
+       libreoffice-script-provider-python \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 dtf
 

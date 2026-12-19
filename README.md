@@ -60,7 +60,7 @@ MCP_TOKEN=COLOQUE_O_TOKEN_GERADO_AQUI
 ANEXO_HOSTS=chat.seudominio.com,arquivos.seudominio.com
 ```
 
-Use os domínios exatos que servem os anexos originais. Se a URL do Chatwoot redirecionar para um armazenamento externo, cadastre também o domínio de destino. Os links precisam ser HTTPS na porta 443 e estar acessíveis ao serviço. Links assinados funcionam durante sua validade.
+`ANEXO_HOSTS` é necessário para medir por URL. Use os domínios exatos que servem os anexos originais. Se a URL do Chatwoot redirecionar para um armazenamento externo, cadastre também o domínio de destino. Os links precisam ser HTTPS na porta 443 e estar acessíveis ao serviço. Links assinados funcionam durante sua validade.
 
 ## Conectar o agente
 
@@ -94,6 +94,12 @@ As dimensões aparecem no conteúdo estruturado do MCP e em um bloco de texto. A
 ```
 
 O serviço processa arquivos de até 50 MiB e 200 páginas, com até duas chamadas simultâneas por instância. O limite para prévia de PNG é de 100 megapixels. Se a renderização falhar, o serviço devolve as medidas que conseguiu ler e informa o motivo em `aviso_previa`.
+
+## Enviar o arquivo direto pelo Joota
+
+Cadastre no agente o servidor MCP com o nome `medir_dtf`, a URL terminada em `/mcp` e o token. No Joota com suporte a envio direto, a ferramenta `medir_anexo_dtf` recebe o `file_id` devolvido por `view_attachment`. O Joota recupera o original da conta e envia os bytes para o serviço usando o mesmo token. A prévia volta com um `previa_file_id`, que o agente pode encaminhar com `send_file`. Esse caminho funciona sem `ANEXO_HOSTS`.
+
+Integrações próprias também podem usar `POST /measure` com `Authorization: Bearer <MCP_TOKEN>`, `Content-Type: application/octet-stream` e o arquivo no corpo da requisição. Os parâmetros de consulta `incluir_previa` e `pagina_previa` têm os mesmos padrões de `medir_arquivo`. A resposta JSON traz `structuredContent` e, se solicitada e disponível, a imagem JPEG em `content`.
 
 ## Testar com um arquivo local
 

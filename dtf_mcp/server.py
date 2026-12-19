@@ -26,6 +26,7 @@ ALLOWED_HOSTS = {host.strip().lower() for host in os.environ.get("ANEXO_HOSTS", 
 if len(TOKEN) < 32 or not TOKEN.isascii() or not TOKEN.isalnum():
     raise RuntimeError("Defina MCP_TOKEN como um token alfanumérico de pelo menos 32 caracteres.")
 PROCESSING_SLOTS = BoundedSemaphore(2)
+WORKER_TIMEOUT = int(os.environ.get("WORKER_TIMEOUT", "90"))
 LOGGER = getLogger("uvicorn.error")
 mcp = FastMCP("DTF — Medição de arquivos", host="0.0.0.0", stateless_http=True, json_response=True)
 
@@ -46,7 +47,7 @@ def process_file(url: str, include_preview: bool, page_number: int) -> CallToolR
     if not PROCESSING_SLOTS.acquire(blocking=False):
         return error_result("O serviço está ocupado. Tente novamente em instantes.")
     try:
-        with TemporaryDirectory(prefix="dtf-") as temp:
+        with TemporaryDirectory(prefix="dtf-", ignore_cleanup_errors=True) as temp:
             directory = Path(temp)
             attachment = directory / "attachment"
             try:
@@ -68,7 +69,7 @@ def measure_attachment(attachment: Path, include_preview: bool, page_number: int
     if "erro" in output:
         return error_result(output["erro"])
     if worker_problem and include_preview:
-        output["aviso_previa"] = worker_problem
+        output["aviso_previa"] = f"As medidas foram lidas, mas a prévia não ficou pronta. {worker_problem}"
 
     content = [TextContent(type="text", text=json.dumps(output, ensure_ascii=False))]
     if "pagina_previa" in output:
@@ -94,7 +95,7 @@ async def measure_upload(request):
         return JSONResponse({"erro": "O serviço está ocupado. Tente novamente em instantes."}, status_code=503)
 
     try:
-        with TemporaryDirectory(prefix="dtf-") as temp:
+        with TemporaryDirectory(prefix="dtf-", ignore_cleanup_errors=True) as temp:
             attachment = Path(temp) / "attachment"
             received = 0
             try:
@@ -126,18 +127,18 @@ def run_worker(attachment: Path, page: int, preview: bool) -> str | None:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ) as worker:
         try:
-            status = worker.wait(timeout=60)
+            status = worker.wait(timeout=WORKER_TIMEOUT)
             if status != 0:
                 LOGGER.warning("Worker de medição encerrado com código %s.", status)
                 return "O processamento do arquivo foi interrompido."
         except subprocess.TimeoutExpired:
-            LOGGER.warning("Worker de medição excedeu o limite de 60 segundos.")
+            LOGGER.warning("Worker de medição excedeu o limite de %s segundos.", WORKER_TIMEOUT)
             try:
                 os.killpg(worker.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             worker.wait()
-            return "O processamento ultrapassou 60 segundos."
+            return f"O processamento ultrapassou {WORKER_TIMEOUT} segundos."
     return None
 
 

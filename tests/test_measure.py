@@ -92,14 +92,29 @@ class MeasurementTests(unittest.TestCase):
         with ZipFile(self.attachment, "w") as zipped:
             zipped.writestr("content/root.dat", b"stub for CDR format detection")
 
-    def fake_conversion(self, width_pt, height_pt, fitted):
-        def convert(path):
+    def fake_conversion(self, width_pt, height_pt, fitted, with_pdf=True):
+        def convert(path, export_pdf, on_measured):
+            from dtf_mcp.measure import cdr_pages
+            pages = cdr_pages(fitted)
+            on_measured(pages)
+            if not (export_pdf and with_pdf):
+                return pages, None
             pdf = path.with_suffix(".pdf")
             writer = PdfWriter()
             writer.add_blank_page(width_pt, height_pt)
             writer.write(pdf)
-            return pdf, fitted
+            return pages, pdf
         return convert
+
+    def test_cdr_measurements_survive_missing_preview(self):
+        self.write_cdr_stub()
+        fitted = [{"pagina_documento": {"largura": 30000, "altura": 29700},
+                   "desenho": {"largura": 30000, "altura": 284000}}]
+        with patch("dtf_mcp.measure.convert_cdr", side_effect=self.fake_conversion(1, 1, fitted, with_pdf=False)):
+            result = measure(self.attachment, self.result, 1, True)
+        self.assertAlmostEqual(result["paginas"][0]["altura_m"], 2.84)
+        self.assertIn("aviso_previa", result)
+        self.assertNotIn("pagina_previa", result)
 
     def test_cdr_measures_whole_drawing_beyond_page(self):
         # Página A4-like de 300 x 297 mm com arte que desce até 2,84 m.

@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -51,9 +52,9 @@ def identify_format(path: Path) -> str:
     raise MeasurementError("Formato não reconhecido. Envie o arquivo original em PNG, PDF ou CDR.")
 
 
-def convert_cdr(path: Path) -> tuple[Path, list[dict]]:
-    # O PDF comum do LibreOffice corta na página do Corel. A macro ajusta cada
-    # página ao desenho inteiro antes de exportar, para medir a arte completa.
+def convert_cdr(path: Path, export_pdf: bool, on_measured) -> tuple[list[dict], Path | None]:
+    # O PDF comum do LibreOffice corta na página do Corel. A macro mede a caixa de
+    # todos os objetos, grava as medidas e só então ajusta a página e exporta a prévia.
     cdr = path.with_suffix(".cdr")
     path.rename(cdr)
     profile = cdr.parent / "libreoffice"
@@ -61,36 +62,67 @@ def convert_cdr(path: Path) -> tuple[Path, list[dict]]:
     scripts.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CDR_FIT_MACRO, scripts / CDR_FIT_MACRO.name)
     pdf, info = cdr.with_suffix(".pdf"), cdr.parent / "cdr_fit.json"
-    environment = {**os.environ, "DTF_SRC": str(cdr), "DTF_PDF": str(pdf), "DTF_INFO": str(info)}
+    environment = {**os.environ, "DTF_SRC": str(cdr), "DTF_PDF": str(pdf) if export_pdf else "", "DTF_INFO": str(info)}
     try:
-        subprocess.run(
+        converter = subprocess.Popen(
             [
                 os.getenv("SOFFICE_PATH", "soffice"), f"-env:UserInstallation={profile.as_uri()}",
                 "--headless", "--invisible", "--norestore",
                 f"vnd.sun.star.script:{CDR_FIT_MACRO.name}$fit?language=Python&location=user",
             ],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=environment,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
         )
     except FileNotFoundError as error:
         raise MeasurementError("O conversor LibreOffice Draw não está disponível.") from error
+
+    pages = None
+    while True:
+        finished = converter.poll() is not None
+        if pages is None and info.is_file():
+            details = read_fit_info(info)
+            if "paginas" in details:
+                pages = cdr_pages(details["paginas"])
+                on_measured(pages)
+        if finished:
+            break
+        time.sleep(0.2)
+    details = read_fit_info(info)
+    if pages is None:
+        if "paginas" in details:
+            pages = cdr_pages(details["paginas"])
+        else:
+            raise MeasurementError("O LibreOffice não conseguiu abrir este CDR. Envie um PDF exportado em escala 1:1.")
+    ready = export_pdf and details.get("pdf") and pdf.is_file() and pdf.stat().st_size > 0
+    return pages, pdf if ready else None
+
+
+def read_fit_info(path: Path) -> dict:
     try:
-        details = json.loads(info.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        details = {}
-    if "paginas" not in details or not pdf.is_file() or pdf.stat().st_size == 0:
-        raise MeasurementError("O LibreOffice não conseguiu abrir este CDR. Envie um PDF exportado em escala 1:1.")
-    return pdf, details["paginas"]
+        return {}
 
 
-def cdr_page_details(pages: list[dict], fitted: list[dict]) -> None:
-    # Mantém a página do Corel como referência, porque a arte pode estar fora dela.
-    for page, detail in zip(pages, fitted):
+def cdr_pages(fitted: list[dict]) -> list[dict]:
+    if not 1 <= len(fitted) <= MAX_PAGES:
+        raise MeasurementError(f"O documento precisa ter entre 1 e {MAX_PAGES} páginas.")
+    pages = []
+    for index, detail in enumerate(fitted, start=1):
+        # Unidades do LibreOffice: centésimos de milímetro.
         original = detail.get("pagina_documento") or {}
+        drawing = detail.get("desenho") or original
+        width, height = drawing.get("largura"), drawing.get("altura")
+        if not width or not height or width <= 0 or height <= 0:
+            raise MeasurementError(f"A página {index} tem dimensões inválidas.")
+        page = {"pagina": index, "largura_m": width / 100_000, "altura_m": height / 100_000}
         if original.get("largura") and original.get("altura"):
+            # Mantém a página do Corel como referência, porque a arte pode estar fora dela.
             page["pagina_documento_largura_m"] = original["largura"] / 100_000
             page["pagina_documento_altura_m"] = original["altura"] / 100_000
         if detail.get("desenho") is None:
             page["aviso"] = "Página sem objetos. A medida é a da página do documento."
+        pages.append(page)
+    return pages
 
 
 def read_png(path: Path) -> list[dict]:
@@ -170,9 +202,10 @@ def measure(path: Path, result_file: Path, page_number: int, include_preview: bo
     if file_format == "PNG":
         pages = read_png(path)
     elif file_format == "CDR":
-        view_path, fitted = convert_cdr(path)
-        pages = read_pdf(view_path)
-        cdr_page_details(pages, fitted)
+        # Guarda as medidas assim que saem, antes da exportação lenta da prévia.
+        def save_measurements(measured):
+            write_result(result_file, {"formato": file_format, "paginas": measured, "referencia": reference})
+        pages, view_path = convert_cdr(path, include_preview and page_number >= 1, save_measurements)
     else:
         pages = read_pdf(view_path)
     output = {"formato": file_format, "paginas": pages, "referencia": reference}
@@ -180,6 +213,9 @@ def measure(path: Path, result_file: Path, page_number: int, include_preview: bo
         return output
     if page_number > len(pages):
         output["aviso_previa"] = f"Página {page_number} indisponível. O arquivo tem {len(pages)} página(s)."
+        return output
+    if view_path is None:
+        output["aviso_previa"] = "As dimensões foram lidas, mas a prévia não pôde ser gerada."
         return output
 
     # Guarda as medidas antes de renderizar para sobreviver a timeout ou falha do renderizador.

@@ -1,5 +1,6 @@
 # Macro executada pelo Python embutido no LibreOffice, não pelo Python do serviço.
-# Ajusta cada página ao desenho inteiro (objetos fora da página incluídos) e exporta PDF.
+# Mede o desenho inteiro de cada página (objetos fora da página incluídos), grava as
+# medidas e só depois exporta o PDF da prévia, que é a etapa mais lenta.
 import json
 import os
 
@@ -12,6 +13,13 @@ def _prop(name, value):
     item = PropertyValue()
     item.Name, item.Value = name, value
     return item
+
+
+def _write(path, data):
+    pending = path + ".tmp"
+    with open(pending, "w", encoding="utf-8") as output:
+        json.dump(data, output)
+    os.replace(pending, path)
 
 
 def _fit_page(page):
@@ -35,28 +43,38 @@ def _fit_page(page):
     return {"pagina_documento": original, "desenho": {"largura": right - left, "altura": bottom - top}}
 
 
+def _export_pdf(document, path):
+    # A prévia tem no máximo 1280 px: imagens em 150 dpi bastam e aceleram a exportação.
+    options = uno.Any("[]com.sun.star.beans.PropertyValue", (
+        _prop("ReduceImageResolution", True), _prop("MaxImageResolution", 150),
+        _prop("UseLosslessCompression", False), _prop("Quality", 80),
+    ))
+    uno.invoke(document, "storeToURL", (uno.systemPathToFileUrl(path), (
+        _prop("FilterName", "draw_pdf_Export"), _prop("FilterData", options),
+    )))
+
+
 def fit(*_args):
-    info_path = os.environ["DTF_INFO"]
+    info_path, pdf_path = os.environ["DTF_INFO"], os.environ.get("DTF_PDF", "")
     desktop = XSCRIPTCONTEXT.getDesktop()  # noqa: F821 (injetado pelo LibreOffice)
-    document = None
+    document, result = None, {}
     try:
         document = desktop.loadComponentFromURL(
             uno.systemPathToFileUrl(os.environ["DTF_SRC"]), "_blank", 0, (_prop("Hidden", True),),
         )
         if document is None or not hasattr(document, "DrawPages"):
             raise RuntimeError("documento sem páginas de desenho")
-        pages = [_fit_page(document.DrawPages.getByIndex(index)) for index in range(document.DrawPages.Count)]
-        document.storeToURL(
-            uno.systemPathToFileUrl(os.environ["DTF_PDF"]), (_prop("FilterName", "draw_pdf_Export"),),
-        )
-        result = {"paginas": pages}
-    except Exception as error:  # O serviço só precisa saber que a conversão falhou.
-        result = {"erro": f"{type(error).__name__}: {error}"}
+        result["paginas"] = [_fit_page(document.DrawPages.getByIndex(index)) for index in range(document.DrawPages.Count)]
+        _write(info_path, result)
+        if pdf_path:
+            _export_pdf(document, pdf_path)
+            result["pdf"] = True
+    except Exception as error:  # O serviço só precisa saber em que etapa a conversão falhou.
+        result["erro"] = f"{type(error).__name__}: {error}"
     finally:
         if document is not None:
             document.close(True)
-    with open(info_path, "w", encoding="utf-8") as output:
-        json.dump(result, output)
+    _write(info_path, result)
     desktop.terminate()
 
 

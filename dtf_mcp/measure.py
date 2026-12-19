@@ -3,12 +3,15 @@ import errno
 import json
 import math
 import os
+import re
 import resource
 import socket
 import subprocess
 import sys
+from io import BytesIO
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile, is_zipfile
 
 import pypdfium2 as pdfium
 from PIL import Image
@@ -24,6 +27,8 @@ class MeasurementError(Exception):
 MAX_PAGES = 200
 MAX_PREVIEW_PIXELS = 100_000_000
 CDR_ENTRY_POINTS = {"content/riffData.cdr", "content/root.dat"}
+CDR_PAGE_NS = {"cdr": "http://namespace.corel.com/cdr/metadata/1.0/fileinfo/"}
+CDR_DIMENSIONS_MM = re.compile(r"(\d+(?:[.,]\d+)?)\s*[×x]\s*(\d+(?:[.,]\d+)?)\s*mm", re.IGNORECASE)
 Image.MAX_IMAGE_PIXELS = None  # O limite de decodificação da prévia é aplicado após ler os metadados.
 
 
@@ -67,6 +72,51 @@ def convert_cdr(path: Path) -> Path:
     if result.returncode != 0 or not pdf.is_file() or pdf.stat().st_size == 0:
         raise MeasurementError("O LibreOffice não conseguiu abrir este CDR. Envie um PDF exportado em escala 1:1.")
     return pdf
+
+
+def read_native_cdr_page(path: Path) -> dict | None:
+    # A largura e a altura do XML são globais. Em CDR com várias páginas,
+    # o LibreOffice continua necessário para medir cada página separadamente.
+    if not is_zipfile(path):
+        return None
+    try:
+        with ZipFile(path) as zipped:
+            metadata = next((name for name in ("META-INF/metadata.xml", "metadata/metadata.xml")
+                             if name in zipped.namelist()), None)
+            if metadata is None or zipped.getinfo(metadata).file_size > 256 * 1024:
+                return None
+            root = ElementTree.fromstring(zipped.read(metadata))
+        if root.findtext(".//cdr:NumPages", namespaces=CDR_PAGE_NS) != "1":
+            return None
+        label = root.findtext(".//cdr:PageDimensions", default="", namespaces=CDR_PAGE_NS)
+        displayed_size = CDR_DIMENSIONS_MM.fullmatch(label.strip())
+        if displayed_size is None:
+            return None
+
+        width = int(root.findtext(".//cdr:PageWidth", namespaces=CDR_PAGE_NS))
+        height = int(root.findtext(".//cdr:PageHeight", namespaces=CDR_PAGE_NS))
+        # Confere a escala dos campos inteiros com a dimensão em milímetros gravada no próprio CDR.
+        for raw, label_mm in zip((width, height), displayed_size.groups()):
+            if raw <= 0 or not math.isclose(raw / 10_000, float(label_mm.replace(",", ".")), abs_tol=0.5):
+                return None
+        return {"pagina": 1, "largura_m": width / 10_000_000, "altura_m": height / 10_000_000}
+    except (BadZipFile, ElementTree.ParseError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def render_native_cdr_preview(path: Path, measurement: dict) -> Image.Image | None:
+    with ZipFile(path) as zipped:
+        for name in ("previews/page1.png", "metadata/thumbnails/page1.bmp"):
+            if name not in zipped.namelist() or zipped.getinfo(name).file_size > 8 * 1024 * 1024:
+                continue
+            try:
+                with Image.open(BytesIO(zipped.read(name)), formats=("PNG", "BMP")) as image:
+                    aspect = measurement["largura_m"] / measurement["altura_m"]
+                    if image.width * image.height <= 16_000_000 and math.isclose(image.width / image.height, aspect, rel_tol=0.02):
+                        return fit_preview(image.convert("RGBA"), aspect)
+            except (BadZipFile, OSError, RuntimeError, ValueError):
+                continue
+    return None
 
 
 def read_png(path: Path) -> list[dict]:
@@ -141,12 +191,18 @@ def render_pdf(path: Path, page_index: int) -> Image.Image:
 
 def measure(path: Path, result_file: Path, page_number: int, include_preview: bool) -> dict:
     file_format = identify_format(path)
-    view_path = convert_cdr(path) if file_format == "CDR" else path
-    pages = read_png(path) if file_format == "PNG" else read_pdf(view_path)
-    output = {
-        "formato": file_format, "paginas": pages,
-        "referencia": {"PNG": "canvas_png", "PDF": "pagina_visivel_pdf", "CDR": "pagina_importada_libreoffice"}[file_format],
-    }
+    native_page = read_native_cdr_page(path) if file_format == "CDR" else None
+    reference = {"PNG": "canvas_png", "PDF": "pagina_visivel_pdf", "CDR": "pagina_importada_libreoffice"}[file_format]
+    view_path = path
+    if native_page:
+        pages, reference = [native_page], "pagina_nativa_cdr"
+    elif file_format == "PNG":
+        pages = read_png(path)
+    else:
+        if file_format == "CDR":
+            view_path = convert_cdr(path)
+        pages = read_pdf(view_path)
+    output = {"formato": file_format, "paginas": pages, "referencia": reference}
     if not include_preview:
         return output
     if page_number > len(pages):
@@ -157,7 +213,17 @@ def measure(path: Path, result_file: Path, page_number: int, include_preview: bo
     write_result(result_file, output)
     measurement = pages[page_number - 1]
     try:
-        if file_format == "PNG":
+        if native_page:
+            image = render_native_cdr_preview(path, measurement)
+            if image is None:
+                view_path = convert_cdr(path)
+                imported = read_pdf(view_path)
+                if len(imported) != 1 or any(
+                    not math.isclose(imported[0][axis], measurement[axis], abs_tol=0.0005) for axis in ("largura_m", "altura_m")
+                ):
+                    raise MeasurementError("A página importada diverge das medidas gravadas no CDR. Envie um PDF em escala 1:1 para visualizar.")
+                image = render_pdf(view_path, 0)
+        elif file_format == "PNG":
             image = render_png(path, measurement)
         else:
             image = render_pdf(view_path, page_number - 1)

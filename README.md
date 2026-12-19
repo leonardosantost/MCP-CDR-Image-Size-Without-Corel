@@ -33,7 +33,7 @@ O MCP entrega as medidas e a prévia. O agente usa as regras comerciais da empre
 
 | Formato | Dimensão devolvida |
 | --- | --- |
-| **CDR** | Tamanho de cada página importada pelo LibreOffice Draw. A aparência e a compatibilidade dependem da versão do CDR e das fontes disponíveis. |
+| **CDR** | Tamanho da página gravado no próprio arquivo quando o CDR de uma página informa as medidas físicas no formato reconhecido. Nesses arquivos, o MCP aproveita a prévia incorporada quando ela corresponde à página. Nos demais casos, usa o LibreOffice Draw. |
 | **PNG** | Tamanho do canvas inteiro, incluindo as margens transparentes. A escala vem do bloco `pHYs`. Se o arquivo vier sem escala física, o agente recebe as medidas em pixels e pode pedir ao cliente o tamanho final. |
 | **PDF** | Tamanho de cada página visível, respeitando a área de recorte, a rotação e a unidade da página. |
 
@@ -87,7 +87,7 @@ As dimensões aparecem no conteúdo estruturado do MCP e em um bloco de texto. A
 ```json
 {
   "formato": "CDR",
-  "referencia": "pagina_importada_libreoffice",
+  "referencia": "pagina_nativa_cdr",
   "paginas": [{"pagina": 1, "largura_m": 0.56, "altura_m": 1.2}],
   "pagina_previa": 1
 }

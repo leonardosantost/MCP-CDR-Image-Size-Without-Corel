@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from logging import getLogger
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
@@ -25,6 +26,7 @@ ALLOWED_HOSTS = {host.strip().lower() for host in os.environ.get("ANEXO_HOSTS", 
 if len(TOKEN) < 32 or not TOKEN.isascii() or not TOKEN.isalnum():
     raise RuntimeError("Defina MCP_TOKEN como um token alfanumérico de pelo menos 32 caracteres.")
 PROCESSING_SLOTS = BoundedSemaphore(2)
+LOGGER = getLogger("uvicorn.error")
 mcp = FastMCP("DTF — Medição de arquivos", host="0.0.0.0", stateless_http=True, json_response=True)
 
 
@@ -124,9 +126,12 @@ def run_worker(attachment: Path, page: int, preview: bool) -> str | None:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ) as worker:
         try:
-            if worker.wait(timeout=60) != 0:
+            status = worker.wait(timeout=60)
+            if status != 0:
+                LOGGER.warning("Worker de medição encerrado com código %s.", status)
                 return "O processamento do arquivo foi interrompido."
         except subprocess.TimeoutExpired:
+            LOGGER.warning("Worker de medição excedeu o limite de 60 segundos.")
             try:
                 os.killpg(worker.pid, signal.SIGKILL)
             except ProcessLookupError:

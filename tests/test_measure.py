@@ -1,6 +1,9 @@
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image
 from pypdf import PdfWriter
@@ -85,6 +88,38 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(len(result["paginas"]), 1)
         self.assertIn("aviso_previa", result)
         self.assertNotIn("pagina_previa", result)
+
+    def write_cdr_with_metadata(self, page_count=1):
+        preview = io.BytesIO()
+        Image.new("RGB", (256, 253), "white").save(preview, format="PNG")
+        metadata = f"""<metadata xmlns:cdr="http://namespace.corel.com/cdr/metadata/1.0/fileinfo/">
+            <cdr:NumPages>{page_count}</cdr:NumPages>
+            <cdr:PageWidth>3000000</cdr:PageWidth>
+            <cdr:PageHeight>2970000</cdr:PageHeight>
+            <cdr:PageDimensions>300 x 297 mm</cdr:PageDimensions>
+        </metadata>"""
+        with ZipFile(self.attachment, "w") as zipped:
+            zipped.writestr("content/root.dat", b"stub for CDR format detection")
+            zipped.writestr("META-INF/metadata.xml", metadata)
+            zipped.writestr("previews/page1.png", preview.getvalue())
+
+    def test_single_page_cdr_uses_native_size_and_preview_without_libreoffice(self):
+        self.write_cdr_with_metadata()
+        with patch("dtf_mcp.measure.convert_cdr") as converter:
+            result = measure(self.attachment, self.result, 1, True)
+        converter.assert_not_called()
+        self.assertEqual(result["referencia"], "pagina_nativa_cdr")
+        self.assertEqual(result["paginas"], [{"pagina": 1, "largura_m": 0.3, "altura_m": 0.297}])
+        self.assertEqual(result["pagina_previa"], 1)
+        with Image.open(self.root / "preview.jpg") as preview:
+            preview.verify()
+
+    def test_multi_page_cdr_cannot_use_single_size_from_metadata(self):
+        self.write_cdr_with_metadata(page_count=2)
+        with patch("dtf_mcp.measure.convert_cdr", side_effect=MeasurementError("conversão esperada")) as converter:
+            with self.assertRaisesRegex(MeasurementError, "conversão esperada"):
+                measure(self.attachment, self.result, 1, False)
+        converter.assert_called_once_with(self.attachment)
 
     def test_unrecognized_format_is_rejected(self):
         self.attachment.write_text("<!doctype html><html>Login</html>")
